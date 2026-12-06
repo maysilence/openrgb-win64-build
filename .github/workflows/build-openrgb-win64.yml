@@ -1,0 +1,66 @@
+name: Build OpenRGB Windows 64-bit
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-win64:
+    runs-on: windows-2022
+    steps:
+      - name: Setup MSVC 2022 x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Clone patched OpenRGB fork
+        shell: pwsh
+        run: |
+          git clone --branch add-colorful-4070tis-battleax --single-branch https://gitlab.com/maysilencelol/OpenRGB.git OpenRGB
+          cd OpenRGB
+          git log -1 --stat
+          Select-String -Path pci_ids/pci_ids.h -Pattern "COLORFUL_BATTLEAX_RTX_4070TI_SUPER_NB_EX"
+
+      - name: Download OpenRGB Qt 6.8.3 and jom
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\Qt\6.8.3, C:\Qt\jom | Out-Null
+          curl.exe -fsSL -o qt6.7z "https://gitlab.com/OpenRGBDevelopers/OpenRGB-Qt-Packages/-/raw/master/qt-6.8.3-base-tools-core5compat-msvc2022-64.7z"
+          curl.exe -fsSL -o jom.zip "https://gitlab.com/OpenRGBDevelopers/OpenRGB-Qt-Packages/-/raw/master/jom.zip"
+          7z x qt6.7z -oC:\Qt\6.8.3 -y | Out-Null
+          7z x jom.zip -oC:\Qt\jom -y | Out-Null
+          $qmake = Get-ChildItem C:\Qt -Recurse -Filter qmake.exe | Select-Object -First 1
+          if (-not $qmake) { throw "qmake.exe not found under C:\Qt" }
+          $qtBin = $qmake.DirectoryName
+          $jomExe = Get-ChildItem C:\Qt\jom -Recurse -Filter jom.exe | Select-Object -First 1
+          if (-not $jomExe) { throw "jom.exe not found under C:\Qt\jom" }
+          $jomBin = $jomExe.DirectoryName
+          Write-Host "QT_BIN=$qtBin"
+          Write-Host "JOM_BIN=$jomBin"
+          "QT_BIN=$qtBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$jomBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Configure and Build OpenRGB (x64 Release)
+        shell: pwsh
+        working-directory: OpenRGB
+        run: |
+          qmake OpenRGB.pro CONFIG-=debug_and_release CONFIG+=release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          jom
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          windeployqt --no-patchqt --no-quick-import --no-translations --no-system-d3d-compiler --no-compiler-runtime --no-opengl-sw --no-network .\release\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:QT_BIN\Qt6Core5Compat.dll" .\release\ -Force
+          Copy-Item "$env:QT_BIN\Qt6OpenGL.dll" .\release\ -Force
+          Remove-Item .\release\*.qm -ErrorAction SilentlyContinue
+          Rename-Item .\release "OpenRGB Windows 64-bit"
+          Get-ChildItem ".\OpenRGB Windows 64-bit"
+
+      - name: Upload OpenRGB Windows 64-bit Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenRGB_Windows_64_Colorful_4070TiS_BattleAX
+          path: OpenRGB/OpenRGB Windows 64-bit
+          retention-days: 30
