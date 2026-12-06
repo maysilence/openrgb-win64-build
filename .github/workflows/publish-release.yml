@@ -1,0 +1,27 @@
+name: Publish Release Artifact
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-release.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download existing build artifact and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api /repos/${{ github.repository }}/actions/artifacts/16000487733/zip > OpenRGB_Windows_64_Colorful_4070TiS_BattleAX.zip
+          ls -lh OpenRGB_Windows_64_Colorful_4070TiS_BattleAX.zip
+          sha256sum OpenRGB_Windows_64_Colorful_4070TiS_BattleAX.zip
+          gh release create v1.1-colorful-4070tis OpenRGB_Windows_64_Colorful_4070TiS_BattleAX.zip \
+            --repo ${{ github.repository }} \
+            --title "OpenRGB 1.1+ (Colorful RTX 4070 Ti SUPER NB EX)" \
+            --notes "Windows 64-bit build from maysilencelol/OpenRGB@6da18045 (Upstream Issue #6149, MR !3931)."
