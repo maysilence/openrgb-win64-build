@@ -218,13 +218,34 @@ void GSkillKM780Controller::ReloadHardwareMode()
 
     SetDirectModeLocked(false);
 
+    uint8_t profile = GetCurrentProfileLocked();
+
+    /*---------------------------------------------------------*\
+    | If the profile has Standby/Idle lighting enabled          |
+    | (prof[100] == 0x00), the firmware may currently be stuck  |
+    | in Sub-Slot 2 (idle effect, often all-black Reactive).    |
+    | Clearing prof[100] to 0x01 triggers firmware 0x5194 to    |
+    | immediately exit idle mode and reload Sub-Slot 0.         |
+    \*---------------------------------------------------------*/
+    uint8_t prof_report[GSKILL_KM780_PACKET_SIZE];
+    if(QueryReportLocked(GSKILL_KM780_CMD_GET_PROFILE_INFO, profile, 0x00, 0x00, 0x00, prof_report)
+       && prof_report[GSKILL_KM780_PAYLOAD_OFFSET] == 0x01
+       && prof_report[GSKILL_KM780_PAYLOAD_OFFSET + 100] == 0x00)
+    {
+        uint8_t new_prof[GSKILL_KM780_PAYLOAD_SIZE];
+        std::memcpy(new_prof, &prof_report[GSKILL_KM780_PAYLOAD_OFFSET], GSKILL_KM780_PAYLOAD_SIZE);
+        new_prof[99]  = 0x01;
+        new_prof[100] = 0x01;
+        SendCommandLocked(GSKILL_KM780_CMD_SET_PROFILE_INFO, profile, 0x00, 0x00, 0x00, new_prof, GSKILL_KM780_PAYLOAD_SIZE);
+        return;
+    }
+
     /*---------------------------------------------------------*\
     | Firmware 0x4B7E skips all SPI Flash writes when param3!=0 |
     | for command 0x08 and immediately sets the mode-reload     |
     | flag [0x10000260+6]=1 -> BL 0x8E50, cleanly restoring the |
     | active onboard profile lighting with zero Flash wear.     |
     \*---------------------------------------------------------*/
-    uint8_t profile = GetCurrentProfileLocked();
     SendCommandLocked(GSKILL_KM780_CMD_SET_EFFECT_DB, profile, 0xFF, 0x00, 0x00, nullptr, 0);
 }
 
@@ -472,8 +493,10 @@ void GSkillKM780Controller::SetHardwareEffect
 
     std::memcpy(new_prof,  orig_prof,                                 GSKILL_KM780_PAYLOAD_SIZE);
 
-    new_prof[2] = hw_mode;      /* 0x10000DD3: Sub-slot 0 active effect mode */
-    new_prof[3] = hw_bright;    /* 0x10000DD4: Hardware brightness (0..4)    */
+    new_prof[2]   = hw_mode;      /* 0x10000DD3: Sub-slot 0 active effect mode */
+    new_prof[3]   = hw_bright;    /* 0x10000DD4: Hardware brightness (0..4)    */
+    new_prof[99]  = 0x01;         /* 0x10000E34: Keep Timer on default Sub-slot 0 */
+    new_prof[100] = 0x01;         /* 0x10000E35: Disable Idle Sub-slot 2 hijack (firmware 0x5194 exits idle) */
 
     /*---------------------------------------------------------*\
     | 2. Update effect-specific palette / background databases  |
