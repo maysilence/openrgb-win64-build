@@ -1,0 +1,93 @@
+name: Build OpenRGB Win64 (Colorful 4070 Ti S + G.SKILL KM780 RGB)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'patches/Controllers/GSkillKM780Controller/**'
+      - '.github/workflows/build-km780-win64.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: windows-2022
+    steps:
+      - name: Checkout builder repo with KM780 controller sources
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC 2022 x64
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Clone OpenRGB upstream master and add GSkillKM780Controller
+        shell: pwsh
+        run: |
+          git clone --depth 1 --branch master https://gitlab.com/CalcProgrammer1/OpenRGB.git OpenRGB
+          Copy-Item -Recurse -Force "patches/Controllers/GSkillKM780Controller" "OpenRGB/Controllers/GSkillKM780Controller"
+          cd OpenRGB
+          git log -1 --oneline
+          Select-String -Path pci_ids/pci_ids.h -Pattern "COLORFUL_BATTLEAX_RTX_4070TI_SUPER_NB_EX"
+          Get-ChildItem Controllers/GSkillKM780Controller
+
+      - name: Download OpenRGB Qt 6.8.3 and jom
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\Qt\6.8.3, C:\Qt\jom | Out-Null
+          curl.exe -fsSL -o qt6.7z "https://gitlab.com/OpenRGBDevelopers/OpenRGB-Qt-Packages/-/raw/master/qt-6.8.3-base-tools-core5compat-msvc2022-64.7z"
+          curl.exe -fsSL -o jom.zip "https://gitlab.com/OpenRGBDevelopers/OpenRGB-Qt-Packages/-/raw/master/jom.zip"
+          7z x qt6.7z -oC:\Qt\6.8.3 -y | Out-Null
+          7z x jom.zip -oC:\Qt\jom -y | Out-Null
+          $qmake = Get-ChildItem C:\Qt -Recurse -Filter qmake.exe | Select-Object -First 1
+          if (-not $qmake) { throw "qmake.exe not found under C:\Qt" }
+          $qtBin = $qmake.DirectoryName
+          $jomExe = Get-ChildItem C:\Qt\jom -Recurse -Filter jom.exe | Select-Object -First 1
+          if (-not $jomExe) { throw "jom.exe not found under C:\Qt\jom" }
+          $jomBin = $jomExe.DirectoryName
+          "QT_BIN=$qtBin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$qtBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          "$jomBin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Configure and Build OpenRGB (x64 Release)
+        shell: pwsh
+        working-directory: OpenRGB
+        run: |
+          qmake OpenRGB.pro CONFIG-=debug_and_release CONFIG+=release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          jom
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          windeployqt --no-patchqt --no-quick-import --no-translations --no-system-d3d-compiler --no-compiler-runtime --no-opengl-sw --no-network .\release\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$env:QT_BIN\Qt6Core5Compat.dll" .\release\ -Force
+          Copy-Item "$env:QT_BIN\Qt6OpenGL.dll" .\release\ -Force
+          Remove-Item .\release\*.qm -ErrorAction SilentlyContinue
+          Rename-Item .\release "OpenRGB Windows 64-bit"
+          7z a -tzip "..\OpenRGB_Windows_64_Colorful_4070TiS_GSkill_KM780.zip" ".\OpenRGB Windows 64-bit\*"
+          Get-Item "..\OpenRGB_Windows_64_Colorful_4070TiS_GSkill_KM780.zip"
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenRGB_Windows_64_Colorful_4070TiS_GSkill_KM780
+          path: OpenRGB/OpenRGB Windows 64-bit
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "v1.1-colorful-4070tis-km780"
+          $zip = "OpenRGB_Windows_64_Colorful_4070TiS_GSkill_KM780.zip"
+          gh release view $tag --repo ${{ github.repository }} 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --repo ${{ github.repository }} --clobber
+          } else {
+            gh release create $tag $zip `
+              --repo ${{ github.repository }} `
+              --title "OpenRGB 1.1+ (Colorful RTX 4070 Ti SUPER + G.SKILL KM780 RGB)" `
+              --notes "Windows 64-bit build from OpenRGB master (with merged Colorful 4070 Ti SUPER NB EX detector) + native GSkillKM780Controller (pure-SRAM 122-key ANSI Direct/Static/Hardware modes)."
+          }
