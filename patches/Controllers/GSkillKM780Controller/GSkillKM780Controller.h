@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -183,6 +184,8 @@ private:
 
     std::mutex              frame_mutex;
     std::condition_variable frame_cv;
+    std::atomic<uint64_t>   direct_epoch;
+    uint64_t                pending_epoch;
     bool                    pending_valid;
     bool                    stop_worker;
     uint8_t                 pending_red[GSKILL_KM780_LED_COUNT];
