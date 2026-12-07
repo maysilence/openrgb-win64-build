@@ -3,12 +3,15 @@
 |                                                           |
 |   RGBController for G.SKILL Ripjaws KM780 RGB keyboard    |
 |                                                           |
-|   MaySilence                                  07 Dec 2026 |
+|   MaySilence                                  08 Dec 2026 |
 |                                                           |
 |   This file is part of the OpenRGB project                |
 |   SPDX-License-Identifier: GPL-2.0-or-later               |
 \*---------------------------------------------------------*/
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include "RGBControllerKeyNames.h"
 #include "RGBController_GSkillKM780.h"
@@ -184,15 +187,28 @@ static const gskill_km780_led_entry km780_ansi_leds[GSKILL_KM780_ANSI_LED_COUNT]
     { KEY_EN_NUMPAD_PERIOD,     0x83 }, // 121
 };
 
+static uint8_t map_wave_direction(unsigned int openrgb_dir)
+{
+    switch(openrgb_dir)
+    {
+        case MODE_DIRECTION_UP:         return(GSKILL_KM780_WAVE_DIR_UP);
+        case MODE_DIRECTION_DOWN:       return(GSKILL_KM780_WAVE_DIR_DOWN);
+        case MODE_DIRECTION_LEFT:       return(GSKILL_KM780_WAVE_DIR_LEFT);
+        case MODE_DIRECTION_RIGHT:      return(GSKILL_KM780_WAVE_DIR_RIGHT);
+        case MODE_DIRECTION_HORIZONTAL: return(GSKILL_KM780_WAVE_DIR_OUTWARD);
+        default:                        return(GSKILL_KM780_WAVE_DIR_RIGHT);
+    }
+}
+
 /**------------------------------------------------------------------*\
     @name G.SKILL Ripjaws KM780 RGB
     @category Keyboard
     @type USB
-    @save :x:
+    @save :white_check_mark:
     @direct :white_check_mark:
-    @effects :x:
+    @effects :white_check_mark:
     @detectors DetectGSkillKM780Controllers
-    @comment Uses pure-SRAM firmware direct mode (commands 0x06, 0x13, 0x14) with zero Flash writes.
+    @comment Supports pure-SRAM Direct/Static modes (commands 0x06/0x13/0x14), zero-Flash Hardware reload, and native onboard effects (Wave, Breathing, Spectrum Cycle, Ripple, Rainbow Ripple, Reactive, Changeling, Checkpoint, Rain).
 \*-------------------------------------------------------------------*/
 
 RGBController_GSkillKM780::RGBController_GSkillKM780(GSkillKM780Controller* controller_ptr)
@@ -207,6 +223,9 @@ RGBController_GSkillKM780::RGBController_GSkillKM780(GSkillKM780Controller* cont
     location    = controller->GetDeviceLocation();
     serial      = controller->GetSerialString();
 
+    /*---------------------------------------------------------*\
+    | Pure-SRAM Software Modes (Zero Flash Wear)                |
+    \*---------------------------------------------------------*/
     mode Direct;
     Direct.name             = "Direct";
     Direct.value            = GSKILL_KM780_MODE_DIRECT;
@@ -237,6 +256,166 @@ RGBController_GSkillKM780::RGBController_GSkillKM780(GSkillKM780Controller* cont
     Hardware.flags          = 0;
     Hardware.color_mode     = MODE_COLORS_NONE;
     modes.push_back(Hardware);
+
+    /*---------------------------------------------------------*\
+    | Native Onboard Hardware Effects (111 Hz, Zero Flicker)    |
+    \*---------------------------------------------------------*/
+    mode RainbowWave;
+    RainbowWave.name            = "Rainbow Wave";
+    RainbowWave.value           = GSKILL_KM780_HW_MODE_WAVE;
+    RainbowWave.flags           = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_DIRECTION_LR | MODE_FLAG_HAS_DIRECTION_UD
+                                | MODE_FLAG_HAS_BRIGHTNESS | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    RainbowWave.speed_min       = 15;
+    RainbowWave.speed_max       = 1;
+    RainbowWave.speed           = 6;
+    RainbowWave.direction       = MODE_DIRECTION_RIGHT;
+    RainbowWave.brightness_min  = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    RainbowWave.brightness_max  = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    RainbowWave.brightness      = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    RainbowWave.colors_min      = 1;
+    RainbowWave.colors_max      = 2;
+    RainbowWave.color_mode      = MODE_COLORS_RANDOM;
+    RainbowWave.colors.resize(2);
+    RainbowWave.colors[0]       = ToRGBColor(255, 0, 0);
+    RainbowWave.colors[1]       = ToRGBColor(0, 128, 255);
+    modes.push_back(RainbowWave);
+
+    mode Breathing;
+    Breathing.name              = "Breathing";
+    Breathing.value             = GSKILL_KM780_HW_MODE_BREATHING;
+    Breathing.flags             = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Breathing.speed_min         = 8;
+    Breathing.speed_max         = 0;
+    Breathing.speed             = 1;
+    Breathing.brightness_min    = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Breathing.brightness_max    = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Breathing.brightness        = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Breathing.colors_min        = 1;
+    Breathing.colors_max        = 6;
+    Breathing.color_mode        = MODE_COLORS_RANDOM;
+    Breathing.colors.resize(1);
+    Breathing.colors[0]         = ToRGBColor(0, 255, 180);
+    modes.push_back(Breathing);
+
+    mode SpectrumCycle;
+    SpectrumCycle.name              = "Spectrum Cycle";
+    SpectrumCycle.value             = GSKILL_KM780_HW_MODE_CYCLE;
+    SpectrumCycle.flags             = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                    | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    SpectrumCycle.speed_min         = 15;
+    SpectrumCycle.speed_max         = 0;
+    SpectrumCycle.speed             = 2;
+    SpectrumCycle.brightness_min    = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    SpectrumCycle.brightness_max    = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    SpectrumCycle.brightness        = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    SpectrumCycle.colors_min        = 2;
+    SpectrumCycle.colors_max        = 6;
+    SpectrumCycle.color_mode        = MODE_COLORS_RANDOM;
+    SpectrumCycle.colors.resize(2);
+    SpectrumCycle.colors[0]         = ToRGBColor(255, 0, 128);
+    SpectrumCycle.colors[1]         = ToRGBColor(0, 200, 255);
+    modes.push_back(SpectrumCycle);
+
+    mode RainbowRipple;
+    RainbowRipple.name              = "Rainbow Ripple";
+    RainbowRipple.value             = GSKILL_KM780_MODE_RAINBOW_RIPPLE;
+    RainbowRipple.flags             = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                    | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    RainbowRipple.speed_min         = 10;
+    RainbowRipple.speed_max         = 1;
+    RainbowRipple.speed             = 3;
+    RainbowRipple.brightness_min    = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    RainbowRipple.brightness_max    = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    RainbowRipple.brightness        = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    RainbowRipple.colors_min        = 1;
+    RainbowRipple.colors_max        = 1;
+    RainbowRipple.color_mode        = MODE_COLORS_MODE_SPECIFIC;
+    RainbowRipple.colors.resize(1);
+    RainbowRipple.colors[0]         = ToRGBColor(255, 255, 255);
+    modes.push_back(RainbowRipple);
+
+    mode Ripple;
+    Ripple.name                 = "Ripple";
+    Ripple.value                = GSKILL_KM780_HW_MODE_RIPPLE;
+    Ripple.flags                = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Ripple.speed_min            = 10;
+    Ripple.speed_max            = 1;
+    Ripple.speed                = 3;
+    Ripple.brightness_min       = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Ripple.brightness_max       = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Ripple.brightness           = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Ripple.colors_min           = 1;
+    Ripple.colors_max           = 1;
+    Ripple.color_mode           = MODE_COLORS_RANDOM;
+    Ripple.colors.resize(1);
+    Ripple.colors[0]            = ToRGBColor(0, 220, 255);
+    modes.push_back(Ripple);
+
+    mode Reactive;
+    Reactive.name               = "Reactive";
+    Reactive.value              = GSKILL_KM780_HW_MODE_REACTIVE;
+    Reactive.flags              = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Reactive.speed_min          = 10;
+    Reactive.speed_max          = 1;
+    Reactive.speed              = 3;
+    Reactive.brightness_min     = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Reactive.brightness_max     = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Reactive.brightness         = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Reactive.colors_min         = 1;
+    Reactive.colors_max         = 1;
+    Reactive.color_mode         = MODE_COLORS_RANDOM;
+    Reactive.colors.resize(1);
+    Reactive.colors[0]          = ToRGBColor(255, 255, 255);
+    modes.push_back(Reactive);
+
+    mode Changeling;
+    Changeling.name             = "Changeling";
+    Changeling.value            = GSKILL_KM780_HW_MODE_CHANGELING;
+    Changeling.flags            = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Changeling.speed_min        = 15;
+    Changeling.speed_max        = 0;
+    Changeling.speed            = 2;
+    Changeling.brightness_min   = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Changeling.brightness_max   = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Changeling.brightness       = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Changeling.color_mode       = MODE_COLORS_RANDOM;
+    modes.push_back(Changeling);
+
+    mode Checkpoint;
+    Checkpoint.name             = "Checkpoint";
+    Checkpoint.value            = GSKILL_KM780_HW_MODE_CHECKPOINT;
+    Checkpoint.flags            = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Checkpoint.speed_min        = 15;
+    Checkpoint.speed_max        = 1;
+    Checkpoint.speed            = 5;
+    Checkpoint.brightness_min   = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Checkpoint.brightness_max   = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Checkpoint.brightness       = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Checkpoint.color_mode       = MODE_COLORS_RANDOM;
+    modes.push_back(Checkpoint);
+
+    mode Rain;
+    Rain.name                   = "Rain";
+    Rain.value                  = GSKILL_KM780_HW_MODE_RAIN;
+    Rain.flags                  = MODE_FLAG_HAS_SPEED | MODE_FLAG_HAS_BRIGHTNESS
+                                | MODE_FLAG_HAS_RANDOM_COLOR | MODE_FLAG_HAS_MODE_SPECIFIC_COLOR | MODE_FLAG_AUTOMATIC_SAVE;
+    Rain.speed_min              = 30;
+    Rain.speed_max              = 2;
+    Rain.speed                  = 12;
+    Rain.brightness_min         = GSKILL_KM780_HW_BRIGHTNESS_MIN;
+    Rain.brightness_max         = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Rain.brightness             = GSKILL_KM780_HW_BRIGHTNESS_MAX;
+    Rain.colors_min             = 1;
+    Rain.colors_max             = 6;
+    Rain.color_mode             = MODE_COLORS_RANDOM;
+    Rain.colors.resize(1);
+    Rain.colors[0]              = ToRGBColor(0, 255, 80);
+    modes.push_back(Rain);
 
     SetupZones();
 }
@@ -274,6 +453,61 @@ void RGBController_GSkillKM780::SetupZones()
     SetupColors();
 }
 
+void RGBController_GSkillKM780::BuildRainbowBackground
+    (
+    uint8_t     red_plane[GSKILL_KM780_LED_COUNT],
+    uint8_t     green_plane[GSKILL_KM780_LED_COUNT],
+    uint8_t     blue_plane[GSKILL_KM780_LED_COUNT]
+    )
+{
+    std::memset(red_plane,   0x00, GSKILL_KM780_LED_COUNT);
+    std::memset(green_plane, 0x00, GSKILL_KM780_LED_COUNT);
+    std::memset(blue_plane,  0x00, GSKILL_KM780_LED_COUNT);
+
+    /*---------------------------------------------------------*\
+    | 65% value keeps the rainbow base vibrant while letting    |
+    | 100% full-brightness keypress ripples stand out clearly.  |
+    \*---------------------------------------------------------*/
+    const float val = 0.65f;
+
+    for(unsigned int row = 0; row < GSKILL_KM780_MATRIX_HEIGHT; row++)
+    {
+        for(unsigned int col = 0; col < GSKILL_KM780_MATRIX_WIDTH; col++)
+        {
+            unsigned int led_idx = matrix_map[row][col];
+            if(led_idx == NA || led_idx >= GSKILL_KM780_ANSI_LED_COUNT)
+            {
+                continue;
+            }
+
+            unsigned int hw_idx = km780_ansi_leds[led_idx].hw_index;
+            if(hw_idx >= GSKILL_KM780_LED_COUNT)
+            {
+                continue;
+            }
+
+            float h = std::fmod((360.0f * (float)col) / (float)GSKILL_KM780_MATRIX_WIDTH, 360.0f);
+            float c = val;
+            float x = c * (1.0f - std::fabs(std::fmod(h / 60.0f, 2.0f) - 1.0f));
+            float rf = 0.0f, gf = 0.0f, bf = 0.0f;
+
+            if(h < 60.0f)       { rf = c; gf = x; bf = 0; }
+            else if(h < 120.0f) { rf = x; gf = c; bf = 0; }
+            else if(h < 180.0f) { rf = 0; gf = c; bf = x; }
+            else if(h < 240.0f) { rf = 0; gf = x; bf = c; }
+            else if(h < 300.0f) { rf = x; gf = 0; bf = c; }
+            else                { rf = c; gf = 0; bf = x; }
+
+            int rv = (int)std::lround(rf * 255.0f);
+            int gv = (int)std::lround(gf * 255.0f);
+            int bv = (int)std::lround(bf * 255.0f);
+            red_plane[hw_idx]   = (uint8_t)(rv < 0 ? 0 : (rv > 255 ? 255 : rv));
+            green_plane[hw_idx] = (uint8_t)(gv < 0 ? 0 : (gv > 255 ? 255 : gv));
+            blue_plane[hw_idx]  = (uint8_t)(bv < 0 ? 0 : (bv > 255 ? 255 : bv));
+        }
+    }
+}
+
 void RGBController_GSkillKM780::SendUniformColor(RGBColor color, unsigned int brightness)
 {
     uint8_t red_plane[GSKILL_KM780_LED_COUNT];
@@ -304,14 +538,16 @@ void RGBController_GSkillKM780::SendUniformColor(RGBColor color, unsigned int br
 
 void RGBController_GSkillKM780::DeviceUpdateLEDs()
 {
-    if(modes[active_mode].value == GSKILL_KM780_MODE_HARDWARE)
+    const unsigned int mode_val = modes[active_mode].value;
+
+    if(mode_val != GSKILL_KM780_MODE_DIRECT && mode_val != GSKILL_KM780_MODE_STATIC)
     {
         return;
     }
 
     const unsigned int brightness = modes[active_mode].brightness;
 
-    if(modes[active_mode].value == GSKILL_KM780_MODE_STATIC)
+    if(mode_val == GSKILL_KM780_MODE_STATIC)
     {
         RGBColor c = modes[active_mode].colors.empty() ? ToRGBColor(0, 0, 0) : modes[active_mode].colors[0];
         SendUniformColor(c, brightness);
@@ -353,12 +589,78 @@ void RGBController_GSkillKM780::DeviceUpdateSingleLED(int /*led*/)
 
 void RGBController_GSkillKM780::DeviceUpdateMode()
 {
-    if(modes[active_mode].value == GSKILL_KM780_MODE_HARDWARE)
+    const mode& active = modes[active_mode];
+
+    if(active.value == GSKILL_KM780_MODE_HARDWARE)
     {
-        controller->SetDirectMode(false);
+        controller->ReloadHardwareMode();
         return;
     }
 
-    controller->SetDirectMode(true);
-    DeviceUpdateLEDs();
+    if(active.value == GSKILL_KM780_MODE_DIRECT || active.value == GSKILL_KM780_MODE_STATIC)
+    {
+        controller->SetDirectMode(true);
+        DeviceUpdateLEDs();
+        return;
+    }
+
+    const bool      random_colors = (active.color_mode == MODE_COLORS_RANDOM);
+    const uint8_t   brightness    = (active.brightness > GSKILL_KM780_HW_BRIGHTNESS_MAX) ? (uint8_t)GSKILL_KM780_HW_BRIGHTNESS_MAX : (uint8_t)active.brightness;
+    const uint32_t  speed         = active.speed;
+    const uint8_t   direction     = (active.value == GSKILL_KM780_HW_MODE_WAVE) ? map_wave_direction(active.direction) : 0;
+
+    if(active.value == GSKILL_KM780_MODE_RAINBOW_RIPPLE)
+    {
+        uint8_t bg_r[GSKILL_KM780_LED_COUNT];
+        uint8_t bg_g[GSKILL_KM780_LED_COUNT];
+        uint8_t bg_b[GSKILL_KM780_LED_COUNT];
+        BuildRainbowBackground(bg_r, bg_g, bg_b);
+
+        controller->SetHardwareEffect
+            (
+            GSKILL_KM780_HW_MODE_RIPPLE,
+            brightness,
+            speed,
+            0,
+            random_colors,
+            active.colors,
+            bg_r,
+            bg_g,
+            bg_b
+            );
+        return;
+    }
+
+    if(active.value == GSKILL_KM780_HW_MODE_RIPPLE || active.value == GSKILL_KM780_HW_MODE_REACTIVE)
+    {
+        uint8_t bg_zero[GSKILL_KM780_LED_COUNT];
+        std::memset(bg_zero, 0x00, sizeof(bg_zero));
+
+        controller->SetHardwareEffect
+            (
+            (uint8_t)active.value,
+            brightness,
+            speed,
+            0,
+            random_colors,
+            active.colors,
+            bg_zero,
+            bg_zero,
+            bg_zero
+            );
+        return;
+    }
+
+    controller->SetHardwareEffect
+        (
+        (uint8_t)active.value,
+        brightness,
+        speed,
+        direction,
+        random_colors,
+        active.colors,
+        nullptr,
+        nullptr,
+        nullptr
+        );
 }
