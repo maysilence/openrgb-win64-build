@@ -88,6 +88,8 @@ GSkillKM780Controller::GSkillKM780Controller
     name                    = dev_name;
     direct_mode_active      = false;
     has_last_direct_frame   = false;
+    direct_epoch.store(0);
+    pending_epoch           = 0;
     pending_valid           = false;
     stop_worker             = false;
 
@@ -166,6 +168,7 @@ std::string GSkillKM780Controller::GetSerialString()
 void GSkillKM780Controller::CancelPendingDirectFrame()
 {
     std::lock_guard<std::mutex> lock(frame_mutex);
+    direct_epoch.fetch_add(1);
     pending_valid = false;
 }
 
@@ -237,6 +240,7 @@ void GSkillKM780Controller::SendDirectColors
         std::memcpy(pending_red,   red_plane,   GSKILL_KM780_LED_COUNT);
         std::memcpy(pending_green, green_plane, GSKILL_KM780_LED_COUNT);
         std::memcpy(pending_blue,  blue_plane,  GSKILL_KM780_LED_COUNT);
+        pending_epoch = direct_epoch.load();
         pending_valid = true;
     }
     frame_cv.notify_one();
@@ -248,10 +252,11 @@ void GSkillKM780Controller::DirectWorkerLoop()
 
     while(true)
     {
-        uint8_t local_red[GSKILL_KM780_LED_COUNT];
-        uint8_t local_green[GSKILL_KM780_LED_COUNT];
-        uint8_t local_blue[GSKILL_KM780_LED_COUNT];
-        bool    should_exit = false;
+        uint8_t  local_red[GSKILL_KM780_LED_COUNT];
+        uint8_t  local_green[GSKILL_KM780_LED_COUNT];
+        uint8_t  local_blue[GSKILL_KM780_LED_COUNT];
+        uint64_t local_epoch = 0;
+        bool     should_exit = false;
 
         {
             std::unique_lock<std::mutex> lock(frame_mutex);
@@ -285,6 +290,7 @@ void GSkillKM780Controller::DirectWorkerLoop()
             std::memcpy(local_red,   pending_red,   GSKILL_KM780_LED_COUNT);
             std::memcpy(local_green, pending_green, GSKILL_KM780_LED_COUNT);
             std::memcpy(local_blue,  pending_blue,  GSKILL_KM780_LED_COUNT);
+            local_epoch     = pending_epoch;
             pending_valid   = false;
             should_exit     = stop_worker;
         }
@@ -293,7 +299,10 @@ void GSkillKM780Controller::DirectWorkerLoop()
 
         {
             std::lock_guard<std::mutex> hid_lock(hid_mutex);
-            TransmitDirectFrameLocked(local_red, local_green, local_blue);
+            if(local_epoch == direct_epoch.load())
+            {
+                TransmitDirectFrameLocked(local_red, local_green, local_blue);
+            }
         }
 
         auto frame_end  = std::chrono::steady_clock::now();
@@ -425,10 +434,12 @@ void GSkillKM780Controller::SetHardwareEffect
 
     std::lock_guard<std::mutex> lock(hid_mutex);
 
-    if(direct_mode_active)
-    {
-        SetDirectModeLocked(false);
-    }
+    /*---------------------------------------------------------*\
+    | Always send 0x14 0x00 + 0x06 0x00 unconditionally because |
+    | the keyboard hardware may still have Direct mode enabled  |
+    | from a previous OpenRGB session before service restart.   |
+    \*---------------------------------------------------------*/
+    SetDirectModeLocked(false);
 
     const uint8_t profile   = GetCurrentProfileLocked();
     const uint8_t hw_bright = (brightness > GSKILL_KM780_HW_BRIGHTNESS_MAX) ? (uint8_t)GSKILL_KM780_HW_BRIGHTNESS_MAX : brightness;
@@ -463,8 +474,6 @@ void GSkillKM780Controller::SetHardwareEffect
 
     new_prof[2] = hw_mode;      /* 0x10000DD3: Sub-slot 0 active effect mode */
     new_prof[3] = hw_bright;    /* 0x10000DD4: Hardware brightness (0..4)    */
-
-    bool triggered_reload = false;
 
     /*---------------------------------------------------------*\
     | 2. Update effect-specific palette / background databases  |
@@ -553,10 +562,7 @@ void GSkillKM780Controller::SetHardwareEffect
             if(bg_red && bg_green && bg_blue)
             {
                 uint8_t bg_type = (hw_mode == GSKILL_KM780_HW_MODE_RIPPLE) ? 0x00 : 0x01;
-                if(UpdateRippleBgLocked(profile, bg_type, bg_red, bg_green, bg_blue))
-                {
-                    triggered_reload = true;
-                }
+                UpdateRippleBgLocked(profile, bg_type, bg_red, bg_green, bg_blue);
             }
         }
         else if(hw_mode == GSKILL_KM780_HW_MODE_BREATHING)
@@ -592,7 +598,6 @@ void GSkillKM780Controller::SetHardwareEffect
         {
             /* Note: CMD 0x08 write requires param3=0x00 and param4=slot (0) */
             SendCommandLocked(GSKILL_KM780_CMD_SET_EFFECT_DB, profile, 0x00, 0x00, 0x00, new_db, GSKILL_KM780_PAYLOAD_SIZE);
-            triggered_reload = true;
         }
     }
     else if(hw_mode == GSKILL_KM780_HW_MODE_CYCLE
@@ -653,7 +658,6 @@ void GSkillKM780Controller::SetHardwareEffect
         if(std::memcmp(orig_extra, new_extra, GSKILL_KM780_PAYLOAD_SIZE) != 0)
         {
             SendCommandLocked(GSKILL_KM780_CMD_SET_EXTRA_EFFECT_DB, profile, 0x00, 0x00, 0x00, new_extra, GSKILL_KM780_PAYLOAD_SIZE);
-            triggered_reload = true;
         }
     }
     else if(hw_mode == GSKILL_KM780_HW_MODE_RAIN)
@@ -695,7 +699,6 @@ void GSkillKM780Controller::SetHardwareEffect
         if(std::memcmp(orig_rain, new_rain, GSKILL_KM780_PAYLOAD_SIZE) != 0)
         {
             SendCommandLocked(GSKILL_KM780_CMD_SET_RAIN_DB, profile, 0x00, 0x00, 0x00, new_rain, GSKILL_KM780_PAYLOAD_SIZE);
-            triggered_reload = true;
         }
     }
 
@@ -707,7 +710,7 @@ void GSkillKM780Controller::SetHardwareEffect
     {
         SendCommandLocked(GSKILL_KM780_CMD_SET_PROFILE_INFO, profile, 0x00, 0x00, 0x00, new_prof, GSKILL_KM780_PAYLOAD_SIZE);
     }
-    else if(!triggered_reload)
+    else
     {
         SendCommandLocked(GSKILL_KM780_CMD_SET_EFFECT_DB, profile, 0xFF, 0x00, 0x00, nullptr, 0);
     }
